@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 
 const safeId = (value) =>
   typeof value === 'string' && /^[A-Za-z0-9._:/-]{1,128}$/.test(value);
@@ -43,20 +43,26 @@ export function validateKeycloakConfig({ issuer, audience, allowedClients }) {
  *
  * lookupPrincipal({issuer,subject,clientId}) must perform a live durable
  * mapping + Actor lookup; see createRuntimePrincipalLookup().
- * jwks is injectable solely for offline tests. Production uses the fixed
- * same-realm JWKS endpoint and jose's bounded remote keyset.
+ * jwks is injectable solely for offline tests. A trusted host may optionally
+ * provide a transport for the fixed same-realm JWKS endpoint. The transport
+ * must preserve HTTPS, reject redirects, and never derive destinations from
+ * request claims. JOSE's remote keyset retains its timeout/cache/rotation rules.
  */
 export function createKeycloakVerifier({
-  issuer, audience, allowedClients, lookupPrincipal, jwks,
+  issuer, audience, allowedClients, lookupPrincipal, jwks, remoteJwksFetch,
 } = {}) {
   const config = validateKeycloakConfig({ issuer, audience, allowedClients });
   if (typeof lookupPrincipal !== 'function') {
     throw new TypeError('durable Runtime principal lookup is required');
   }
+  if (remoteJwksFetch !== undefined && (typeof remoteJwksFetch !== 'function' || jwks !== undefined)) {
+    throw new TypeError('remote JWKS transport must be callable and cannot coexist with a test key resolver');
+  }
   const keys = jwks ?? createRemoteJWKSet(new URL(config.jwksUrl), {
     timeoutDuration: 3000,
     cooldownDuration: 30000,
     cacheMaxAge: 300000,
+    ...(remoteJwksFetch === undefined ? {} : { [customFetch]: remoteJwksFetch }),
   });
   if (typeof keys !== 'function') {
     throw new TypeError('JWKS resolver must be callable');

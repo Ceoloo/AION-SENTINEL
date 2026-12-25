@@ -192,3 +192,53 @@ test('missing durable lookup and invalid Runtime Principal fail at startup/deny'
   assert.throws(() => createKeycloakVerifier({ issuer, audience, allowedClients: [clientId] }));
   assert.equal(validRuntimePrincipal({ ...baseBinding(), roles: ['register'] }), false);
 });
+
+test('trusted remote transport uses only pinned realm certs and retains verified access-token checks', async () => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const key = { ...await exportJWK(publicKey), kid:'remote-fixture', alg:'RS256', use:'sig' };
+  let calls = 0, lookups = 0;
+  const lookupPrincipal = async () => {
+    lookups++;
+    return { principalId:'fixture-principal', actorId:'fixture-actor', kind:'operator',
+      tenantIds:['fixture-tenant'], roles:['invoke'] };
+  };
+  const remoteJwksFetch = async (url, options) => {
+    calls++;
+    assert.equal(url, issuer+'/protocol/openid-connect/certs');
+    assert.equal(options.method,'GET');
+    assert.equal(options.redirect,'manual');
+    assert.ok(options.signal);
+    return Response.json({keys:[key]});
+  };
+  const verify = createKeycloakVerifier({issuer,audience,allowedClients:[clientId],
+    lookupPrincipal,remoteJwksFetch});
+  const now = Math.floor(Date.now()/1000);
+  const token = await new SignJWT({sub:subject,iss:issuer,aud:audience,azp:clientId,
+    typ:'Bearer',iat:now,exp:now+120}).setProtectedHeader({alg:'RS256',kid:key.kid}).sign(privateKey);
+  assert.equal((await verify({credential:token})).verified,true);
+  assert.equal((await verify({credential:token})).verified,true);
+  assert.equal(calls,1); // JOSE owns remote key caching
+  assert.equal(lookups,2); // live binding resolution is not cached with keys
+});
+
+test('trusted remote transport rejection is denied without fallback or durable lookup', async () => {
+  const { privateKey } = await generateKeyPair('RS256');
+  const now = Math.floor(Date.now()/1000);
+  const token = await new SignJWT({sub:subject,iss:issuer,aud:audience,azp:clientId,
+    typ:'Bearer',iat:now,exp:now+120}).setProtectedHeader({alg:'RS256',kid:'fixture'}).sign(privateKey);
+  let calls = 0;
+  const verify = createKeycloakVerifier({issuer,audience,allowedClients:[clientId],
+    lookupPrincipal:async()=>assert.fail('no lookup before verification'),
+    remoteJwksFetch:async()=>{
+      calls++;return new Response('fixture IAM deny',{status:403});
+    }});
+  assert.deepEqual(await verify({credential:token}),{verified:false});
+  assert.equal(calls,1);
+});
+
+test('remote fetch cannot coexist with the test-only resolver or be non-callable', () => {
+  const base = {issuer,audience,allowedClients:[clientId],lookupPrincipal:async()=>null};
+  assert.throws(()=>createKeycloakVerifier({...base,remoteJwksFetch:'invalid'}));
+  assert.throws(()=>createKeycloakVerifier({...base,remoteJwksFetch:async()=>assert.fail('unused'),
+    jwks:async()=>assert.fail('unused')}));
+});

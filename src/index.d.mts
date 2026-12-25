@@ -42,6 +42,8 @@ export function createRuntimePrincipalLookup(input: {
 export function createKeycloakVerifier(input: KeycloakConfig & {
   lookupPrincipal: (identity: { issuer: string; subject: string; clientId: string }) =>
     Promise<SentinelPrincipal | null>;
+  /** Trusted host-provided HTTPS transport for the fixed remote JWKS endpoint. */
+  remoteJwksFetch?: typeof fetch;
   /** Tests only: public JWK key resolver. Never supply an untrusted one. */
   jwks?: (...args: unknown[]) => Promise<unknown>;
 }): KeycloakVerifier;
